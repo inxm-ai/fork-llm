@@ -21,7 +21,7 @@ use crate::{
     LLMProvider,
 };
 use crate::{
-    chat::{ChatResponse, ToolChoice},
+    chat::{ChatResponse, ToolChoice, Usage},
     FunctionCall, ToolCall,
 };
 use async_trait::async_trait;
@@ -228,12 +228,24 @@ struct AzureOpenAIChatRequest<'a> {
     reasoning_effort: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     response_format: Option<OpenAIResponseFormat>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream_options: Option<AzureStreamOptions>,
+}
+
+/// Asks a streamed completion for a closing usage chunk. Without it Azure
+/// streams no token counts at all.
+#[derive(Serialize, Debug)]
+struct AzureStreamOptions {
+    include_usage: bool,
 }
 
 /// Response from OpenAI's chat API endpoint.
 #[derive(Deserialize, Debug)]
 struct AzureOpenAIChatResponse {
     choices: Vec<AzureOpenAIChatChoice>,
+    /// Token counts, including `prompt_tokens_details.cached_tokens`
+    #[serde(default)]
+    usage: Option<Usage>,
 }
 
 /// Individual choice within an OpenAI chat API response.
@@ -464,6 +476,10 @@ impl ChatResponse for AzureOpenAIChatResponse {
         self.choices
             .first()
             .and_then(|c| c.message.tool_calls.clone())
+    }
+
+    fn usage(&self) -> Option<Usage> {
+        self.usage.clone()
     }
 }
 
@@ -1013,6 +1029,7 @@ impl ChatProvider for AzureOpenAI {
             tool_choice: request_tool_choice,
             reasoning_effort: self.config.reasoning_effort.clone(),
             response_format,
+            stream_options: None,
         };
 
         if log::log_enabled!(log::Level::Trace) {
@@ -1175,6 +1192,9 @@ impl ChatProvider for AzureOpenAI {
             tool_choice: request_tool_choice,
             reasoning_effort: self.config.reasoning_effort.clone(),
             response_format,
+            stream_options: Some(AzureStreamOptions {
+                include_usage: true,
+            }),
         };
 
         if log::log_enabled!(log::Level::Trace) {
@@ -1294,6 +1314,8 @@ impl ChatProvider for AzureOpenAI {
             tool_choice: request_tool_choice,
             reasoning_effort: self.config.reasoning_effort.clone(),
             response_format,
+            // This stream has no place for a usage chunk.
+            stream_options: None,
         };
 
         let mut url = self
@@ -1591,6 +1613,81 @@ mod tests {
             .unwrap();
 
         mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn chat_reports_usage_with_cached_prompt_tokens() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", mockito::Matcher::Regex("chat/completions$".into()))
+            .with_body(
+                r#"{"choices":[{"message":{"role":"assistant","content":"ok"}}],
+                    "usage":{"prompt_tokens":2048,"completion_tokens":7,"total_tokens":2055,
+                             "prompt_tokens_details":{"cached_tokens":1536}}}"#,
+            )
+            .create_async()
+            .await;
+        let client = foundry_client(&server.url(), "gpt-6-luna");
+
+        let response = client
+            .chat(&[ChatMessage::user().content("hi").build()])
+            .await
+            .unwrap();
+
+        mock.assert_async().await;
+        let usage = response.usage().expect("the response reported usage");
+        assert_eq!(usage.prompt_tokens, 2048);
+        assert_eq!(usage.completion_tokens, 7);
+        assert_eq!(usage.total_tokens, 2055);
+        assert_eq!(
+            usage.prompt_tokens_details.and_then(|d| d.cached_tokens),
+            Some(1536)
+        );
+    }
+
+    #[tokio::test]
+    async fn chat_stream_struct_asks_for_and_yields_usage() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", mockito::Matcher::Regex("chat/completions$".into()))
+            .match_body(mockito::Matcher::PartialJson(serde_json::json!({
+                "stream": true,
+                "stream_options": {"include_usage": true}
+            })))
+            .with_header("content-type", "text/event-stream")
+            .with_body(concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}],\"usage\":null}\n\n",
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":null}\n\n",
+                "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":2048,\"completion_tokens\":7,",
+                "\"total_tokens\":2055,\"prompt_tokens_details\":{\"cached_tokens\":1536}}}\n\n",
+                "data: [DONE]\n\n"
+            ))
+            .create_async()
+            .await;
+        let client = foundry_client(&server.url(), "gpt-6-luna");
+
+        let stream = client
+            .chat_stream_struct(&[ChatMessage::user().content("hi").build()])
+            .await
+            .unwrap();
+        let chunks: Vec<StreamResponse> = stream.map(Result::unwrap).collect().await;
+
+        mock.assert_async().await;
+        let text: String = chunks
+            .iter()
+            .filter_map(|c| c.choices.first()?.delta.content.clone())
+            .collect();
+        assert_eq!(text, "ok");
+        let usage = chunks
+            .iter()
+            .find_map(|c| c.usage.clone())
+            .expect("the stream yielded usage");
+        assert_eq!(usage.prompt_tokens, 2048);
+        assert_eq!(usage.completion_tokens, 7);
+        assert_eq!(
+            usage.prompt_tokens_details.and_then(|d| d.cached_tokens),
+            Some(1536)
+        );
     }
 
     #[tokio::test]
