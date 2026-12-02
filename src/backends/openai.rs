@@ -72,6 +72,12 @@ pub enum OpenAITool {
         name: String,
         description: String,
         parameters: serde_json::Value,
+        /// Strict schema adherence. The Responses API treats an omitted value
+        /// as strict when the schema allows it, which makes every property
+        /// required: the model then fills optional arguments with empty or
+        /// invented values.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        strict: Option<bool>,
     },
     WebSearch {
         #[serde(rename = "type")]
