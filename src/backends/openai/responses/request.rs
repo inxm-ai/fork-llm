@@ -232,6 +232,9 @@ fn build_request_text(
     })
 }
 
+/// Function tools go non-strict, as on Chat Completions: an omitted `strict`
+/// on the Responses API means strict when the schema allows it, and a strict
+/// schema makes the model fill every optional argument.
 fn map_function_tools(tools: &[Tool]) -> Vec<OpenAITool> {
     tools
         .iter()
@@ -240,6 +243,7 @@ fn map_function_tools(tools: &[Tool]) -> Vec<OpenAITool> {
             name: tool.function.name.clone(),
             description: tool.function.description.clone(),
             parameters: tool.function.parameters.clone(),
+            strict: Some(false),
         })
         .collect()
 }

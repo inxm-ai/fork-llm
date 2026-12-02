@@ -249,3 +249,20 @@ fn non_strict_schemas_only_close_the_root() {
         .get("additionalProperties")
         .is_none());
 }
+
+#[test]
+fn function_tools_are_sent_non_strict() {
+    let config = base_config();
+    let message = ChatMessage::user().content("Hi").build();
+    let tools = vec![sample_tool()];
+    let request = build_responses_request(ResponsesRequestParams {
+        config: &config,
+        messages: &[message],
+        tools: Some(&tools),
+        stream: false,
+    })
+    .unwrap();
+    let body = serde_json::to_value(&request).unwrap();
+    assert_eq!(body["tools"][0]["type"], "function");
+    assert_eq!(body["tools"][0]["strict"], false, "{body}");
+}
