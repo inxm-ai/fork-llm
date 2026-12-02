@@ -18,9 +18,15 @@ const RETRY_AFTER_MS: &str = "retry-after-ms";
 const RETRY_AFTER: &str = "retry-after";
 const OPENAI_PREFIX: &str = "x-ratelimit";
 const ANTHROPIC_PREFIX: &str = "anthropic-ratelimit";
-/// Anthropic reports tokens in up to three families; the one closest to its
-/// limit is the one that explains a 429.
-const ANTHROPIC_TOKEN_FAMILIES: [&str; 3] = ["tokens", "input-tokens", "output-tokens"];
+/// Anthropic's aggregate token budget; reported for the workspace and
+/// preferred when present.
+const ANTHROPIC_AGGREGATE_TOKENS: &str = "tokens";
+/// Per-direction token budgets; without the aggregate, the one closest to
+/// its limit is the one that explains a 429.
+const ANTHROPIC_DIRECTION_TOKEN_FAMILIES: [&str; 2] = ["input-tokens", "output-tokens"];
+/// Headers carrying the provider's id for a request (Anthropic, OpenAI,
+/// Azure API Management), quoted in the error so it can be looked up.
+const REQUEST_ID_HEADERS: [&str; 3] = ["request-id", "x-request-id", "apim-request-id"];
 
 /// What the provider said about its limits when it refused a request.
 /// Every field is optional: providers send different subsets, and most
@@ -92,6 +98,10 @@ pub(crate) async fn upstream_status_error(source: &str, response: reqwest::Respo
     let status = response.status();
     // Headers first: reading the body consumes the response.
     let mut rate_limit = RateLimitInfo::from_response(response.headers(), "");
+    let request_id = REQUEST_ID_HEADERS
+        .iter()
+        .find_map(|name| header_str(response.headers(), name))
+        .map(str::to_owned);
     let body = response
         .text()
         .await
@@ -99,7 +109,10 @@ pub(crate) async fn upstream_status_error(source: &str, response: reqwest::Respo
     rate_limit.provider_code = provider_code(&body);
     LLMError::UpstreamStatus {
         status: status.as_u16(),
-        message: format!("{source} returned error status: {status}"),
+        message: match request_id {
+            Some(id) => format!("{source} returned error status: {status} (request-id: {id})"),
+            None => format!("{source} returned error status: {status}"),
+        },
         body,
         rate_limit: Box::new(rate_limit),
     }
@@ -132,8 +145,16 @@ fn retry_after(headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
     Some(at.duration_since(now).unwrap_or(Duration::ZERO))
 }
 
+/// The aggregate token family when Anthropic reports it, else the
+/// per-direction family closest to its limit.
 fn tightest_anthropic_token_family(headers: &HeaderMap) -> Option<&'static str> {
-    ANTHROPIC_TOKEN_FAMILIES
+    let reports = |family: &str| {
+        header_str(headers, &format!("{ANTHROPIC_PREFIX}-{family}-remaining")).is_some()
+    };
+    if reports(ANTHROPIC_AGGREGATE_TOKENS) {
+        return Some(ANTHROPIC_AGGREGATE_TOKENS);
+    }
+    ANTHROPIC_DIRECTION_TOKEN_FAMILIES
         .into_iter()
         .filter_map(|family| {
             let remaining = parse_u64(header_str(
@@ -271,6 +292,25 @@ mod tests {
         assert_eq!(info.remaining_tokens, Some(0));
         assert_eq!(info.reset_tokens.as_deref(), Some("2026-12-02T10:00:12Z"));
         assert_eq!(info.provider_code.as_deref(), Some("rate_limit_error"));
+    }
+
+    #[test]
+    fn anthropic_aggregate_tokens_win_over_a_smaller_direction_budget() {
+        let h = headers(&[
+            ("anthropic-ratelimit-tokens-limit", "400000"),
+            ("anthropic-ratelimit-tokens-remaining", "1000"),
+            ("anthropic-ratelimit-tokens-reset", "2026-12-02T10:00:30Z"),
+            ("anthropic-ratelimit-output-tokens-limit", "8000"),
+            ("anthropic-ratelimit-output-tokens-remaining", "500"),
+            (
+                "anthropic-ratelimit-output-tokens-reset",
+                "2026-12-02T10:00:01Z",
+            ),
+        ]);
+        let info = RateLimitInfo::from_response(&h, "");
+        assert_eq!(info.limit_tokens, Some(400_000));
+        assert_eq!(info.remaining_tokens, Some(1000));
+        assert_eq!(info.reset_tokens.as_deref(), Some("2026-12-02T10:00:30Z"));
     }
 
     #[test]

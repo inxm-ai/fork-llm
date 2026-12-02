@@ -855,21 +855,12 @@ impl Anthropic {
         &self,
         response: reqwest::Response,
     ) -> Result<AnthropicCompleteResponse, LLMError> {
-        let status = response.status();
-        let request_id = response
-            .headers()
-            .get("request-id")
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or("unknown")
-            .to_owned();
-        let body = response.text().await?;
-        if !status.is_success() {
-            // Preserve the provider diagnosis before consuming the response;
-            // retain HttpError so existing gateway status mapping stays intact.
-            return Err(LLMError::HttpError(format!(
-                "Anthropic API returned {status} (request-id: {request_id}): {body}"
-            )));
+        if !response.status().is_success() {
+            // Status, rate-limit headers, request id and the provider's
+            // diagnosis, like the streaming paths.
+            return Err(upstream_status_error("Anthropic API", response).await);
         }
+        let body = response.text().await?;
         let parsed: AnthropicCompleteResponse = serde_json::from_str(&body)
             .map_err(|error| LLMError::HttpError(format!("Failed to parse JSON: {error}")))?;
         if let Some(validator) = self.config.output_validator.as_ref() {
@@ -1740,7 +1731,10 @@ mod tests {
             .parse_completion_response(response)
             .await
             .unwrap_err();
-        assert!(matches!(error, LLMError::HttpError(_)));
+        assert!(matches!(
+            error,
+            LLMError::UpstreamStatus { status: 400, .. }
+        ));
         let message = error.to_string();
         for detail in [
             "400 Bad Request",
@@ -1750,6 +1744,45 @@ mod tests {
         ] {
             assert!(message.contains(detail), "{message}");
         }
+    }
+
+    #[tokio::test]
+    async fn non_streaming_429_keeps_status_and_retry_after() {
+        let response = http::Response::builder()
+            .status(http::StatusCode::TOO_MANY_REQUESTS)
+            .header("request-id", "req_rate_limited")
+            .header("retry-after", "20")
+            .header("anthropic-ratelimit-tokens-remaining", "0")
+            .body(
+                r#"{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}"#
+                    .to_string(),
+            )
+            .unwrap()
+            .into();
+        let error = bounded_output_provider()
+            .parse_completion_response(response)
+            .await
+            .unwrap_err();
+        let LLMError::UpstreamStatus {
+            status,
+            rate_limit,
+            message,
+            ..
+        } = &error
+        else {
+            panic!("expected UpstreamStatus, got {error:?}");
+        };
+        assert_eq!(*status, 429);
+        assert_eq!(
+            rate_limit.retry_after,
+            Some(std::time::Duration::from_secs(20))
+        );
+        assert_eq!(rate_limit.remaining_tokens, Some(0));
+        assert_eq!(
+            rate_limit.provider_code.as_deref(),
+            Some("rate_limit_error")
+        );
+        assert!(message.contains("req_rate_limited"), "{message}");
     }
 
     #[tokio::test]
