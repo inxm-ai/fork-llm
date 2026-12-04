@@ -107,6 +107,9 @@ impl ResponsesStreamChunkParser {
             ResponsesEvent::ResponseStarted => {
                 self.results.push(Ok(StreamChunk::Started));
             }
+            ResponsesEvent::Progress => {
+                self.results.push(Ok(StreamChunk::Progress));
+            }
             ResponsesEvent::OutputTextDelta { delta } => {
                 self.results.push(Ok(StreamChunk::Text(delta)));
             }

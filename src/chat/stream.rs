@@ -44,6 +44,11 @@ pub enum StreamChunk {
     /// `response.created`). It carries nothing to show.
     Started,
 
+    /// The provider sent an event with nothing for the caller (the Responses
+    /// API's `response.in_progress`, a reasoning item, ...): it is still
+    /// working. It carries nothing to show.
+    Progress,
+
     /// Text content delta
     Text(String),
 
@@ -102,8 +107,8 @@ impl StreamResponse {
     /// The OpenAI-shaped response of one tool-stream chunk: text and complete
     /// tool calls as deltas, the stop as a `finish_reason`, the usage as a
     /// choice-less response (the last chunk OpenAI sends with
-    /// `include_usage`); nothing for the response's start or a tool call's
-    /// start and input deltas.
+    /// `include_usage`); nothing for the response's start, progress or a tool
+    /// call's start and input deltas.
     pub fn from_chunk(chunk: StreamChunk) -> Option<StreamResponse> {
         let delta =
             |content: Option<String>, tool_calls: Option<Vec<ToolCall>>, finish: Option<String>| {
@@ -131,6 +136,7 @@ impl StreamResponse {
                 usage: Some(usage),
             }),
             StreamChunk::Started
+            | StreamChunk::Progress
             | StreamChunk::ToolUseStart { .. }
             | StreamChunk::ToolUseInputDelta { .. } => None,
         }

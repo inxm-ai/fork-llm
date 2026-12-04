@@ -1143,9 +1143,10 @@ async fn test_anthropic_chat_stream_with_tools() {
                                 stop_reason = Some(sr);
                             }
                             StreamChunk::Started
+                            | StreamChunk::Progress
                             | StreamChunk::ToolUseInputDelta { .. }
                             | StreamChunk::Usage(_) => {
-                                // The start, intermediate chunks and usage, not needed here
+                                // The start, progress, intermediate chunks and usage, not needed here
                             }
                         }
                     }
