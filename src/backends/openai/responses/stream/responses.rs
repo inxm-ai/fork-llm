@@ -113,7 +113,9 @@ impl ResponsesStreamResponseParser {
             self.end.reached();
         }
         match event {
-            Event::ResponseStarted => self.results.push(Ok(stream_response_started())),
+            Event::ResponseStarted | Event::Progress => {
+                self.results.push(Ok(stream_response_started()))
+            }
             Event::OutputTextDelta { delta } => self.handle_output_text(delta),
             Event::FunctionCallAdded {
                 item_id,

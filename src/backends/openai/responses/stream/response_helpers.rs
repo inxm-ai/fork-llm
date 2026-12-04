@@ -18,8 +18,9 @@ pub(super) fn tool_call_with_arguments(state: &ToolState, arguments: &str) -> To
     }
 }
 
-/// The response's start: one choice with an empty delta, no finish reason
-/// and no usage. It carries nothing to show; it says the provider is working.
+/// The response's start, or an event with nothing for the caller: one choice
+/// with an empty delta, no finish reason and no usage. It carries nothing to
+/// show; it says the provider is working.
 pub(super) fn stream_response_started() -> StreamResponse {
     StreamResponse {
         choices: vec![StreamChoice {

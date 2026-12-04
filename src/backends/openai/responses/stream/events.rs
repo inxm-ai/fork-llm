@@ -31,6 +31,9 @@ pub(super) enum ResponsesEvent {
     /// The provider accepted the request and created the response
     /// (`response.created`): it is working, though no output came yet.
     ResponseStarted,
+    /// An event with nothing for the caller: the provider is still working.
+    /// Its payload is not kept.
+    Progress,
     OutputTextDelta {
         delta: String,
     },
@@ -117,19 +120,25 @@ pub(super) fn parse_event(payload: &str) -> Result<Option<ResponsesEvent>, LLMEr
         return Ok(Some(ResponsesEvent::ResponseCompleted { usage: None }));
     }
     let value: Value = serde_json::from_str(payload)?;
-    match event_type(&value) {
-        Some(RESPONSE_CREATED) => Ok(Some(ResponsesEvent::ResponseStarted)),
-        Some("response.output_text.delta") => parse_output_text_delta(&value),
-        Some("response.output_item.added") => parse_function_call_added(&value),
-        Some("response.function_call_arguments.delta") => parse_function_call_delta(&value),
-        Some("response.function_call_arguments.done") => parse_function_call_done(&value),
-        Some("response.output_item.done") => parse_output_item_done(&value),
-        Some("response.completed") => parse_response_completed(&value),
-        Some("response.incomplete") => parse_response_incomplete(&value),
-        Some("response.failed") => Ok(Some(parse_response_failed(&value))),
-        Some("error") => Ok(Some(parse_error(&value))),
-        _ => Ok(None),
-    }
+    let Some(kind) = event_type(&value) else {
+        return Ok(None);
+    };
+    let event = match kind {
+        RESPONSE_CREATED => Some(ResponsesEvent::ResponseStarted),
+        "response.output_text.delta" => parse_output_text_delta(&value)?,
+        "response.output_item.added" => parse_function_call_added(&value)?,
+        "response.function_call_arguments.delta" => parse_function_call_delta(&value)?,
+        "response.function_call_arguments.done" => parse_function_call_done(&value)?,
+        "response.output_item.done" => parse_output_item_done(&value)?,
+        "response.completed" => parse_response_completed(&value)?,
+        "response.incomplete" => parse_response_incomplete(&value)?,
+        "response.failed" => Some(parse_response_failed(&value)),
+        "error" => Some(parse_error(&value)),
+        _ => None,
+    };
+    // An event with nothing for the caller (`response.in_progress`, a
+    // reasoning item, ...) still shows the provider is working.
+    Ok(Some(event.unwrap_or(ResponsesEvent::Progress)))
 }
 
 fn event_type(value: &Value) -> Option<&str> {

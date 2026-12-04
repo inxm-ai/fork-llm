@@ -81,7 +81,7 @@ impl ToolStreamState {
                 self.handle_tool_complete(tool_call, ctx).await;
                 Ok(true)
             }
-            StreamChunk::Started | StreamChunk::Usage(_) => Ok(true),
+            StreamChunk::Started | StreamChunk::Progress | StreamChunk::Usage(_) => Ok(true),
             StreamChunk::Done { .. } => Ok(false),
         }
     }

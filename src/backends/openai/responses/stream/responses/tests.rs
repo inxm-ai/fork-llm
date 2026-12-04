@@ -81,11 +81,10 @@ fn is_start(response: &crate::chat::StreamResponse) -> bool {
 }
 
 /// `response.created` says the provider is working before any output: one
-/// response with an empty delta, first. Other events it does not know stay
-/// unseen.
+/// response with an empty delta, first.
 #[tokio::test]
 async fn a_created_response_gives_one_empty_start_response_first() {
-    let results = collect(&[CREATED, IN_PROGRESS, TEXT_DELTA, COMPLETED]).await;
+    let results = collect(&[CREATED, TEXT_DELTA, COMPLETED]).await;
 
     assert_eq!(results.len(), 2, "{results:?}");
     assert!(is_start(results[0].as_ref().unwrap()));
@@ -99,6 +98,30 @@ async fn a_stream_without_a_created_event_has_no_start_response() {
 
     assert_eq!(results.len(), 1, "{results:?}");
     assert!(!is_start(results[0].as_ref().unwrap()));
+}
+
+/// An event with nothing for the caller still says the provider is working:
+/// one more empty-delta response where it came, nothing else changes.
+#[tokio::test]
+async fn an_unmapped_event_after_the_start_gives_one_empty_response() {
+    let results = collect(&[CREATED, IN_PROGRESS, TEXT_DELTA, COMPLETED]).await;
+
+    assert_eq!(results.len(), 3, "{results:?}");
+    assert!(is_start(results[0].as_ref().unwrap()));
+    assert!(is_start(results[1].as_ref().unwrap()));
+    let text = results[2].as_ref().unwrap();
+    assert_eq!(text.choices[0].delta.content.as_deref(), Some("Hel"));
+}
+
+#[tokio::test]
+async fn a_stream_without_unmapped_events_has_one_empty_response_only() {
+    let results = collect(&[CREATED, TEXT_DELTA, COMPLETED]).await;
+
+    let empty = results
+        .iter()
+        .filter(|result| is_start(result.as_ref().unwrap()))
+        .count();
+    assert_eq!(empty, 1, "{results:?}");
 }
 
 /// A failed response used to be dropped: its partial text then read as a

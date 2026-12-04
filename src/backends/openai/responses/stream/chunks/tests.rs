@@ -184,15 +184,50 @@ const HELLO: &str = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"
 const COMPLETED: &str = "data: {\"type\":\"response.completed\",\"response\":{}}\n\n";
 
 /// `response.created` says the provider is working before any output: one
-/// start item, first. Other events it does not know stay unseen.
+/// start item, first.
 #[tokio::test]
 async fn a_created_response_gives_one_start_item_first() {
-    let results = collect(&[CREATED, IN_PROGRESS, HELLO, COMPLETED]).await;
+    let results = collect(&[CREATED, HELLO, COMPLETED]).await;
 
     assert_eq!(results.len(), 3, "{results:?}");
     assert!(matches!(&results[0], Ok(StreamChunk::Started)));
     assert!(matches!(&results[1], Ok(StreamChunk::Text(text)) if text == "Hello"));
     assert!(matches!(&results[2], Ok(StreamChunk::Done { .. })));
+}
+
+/// An event with nothing for the caller still says the provider is working:
+/// one progress item where it came, nothing else changes.
+#[tokio::test]
+async fn an_unmapped_event_after_the_start_gives_one_progress_item() {
+    let results = collect(&[CREATED, IN_PROGRESS, HELLO, COMPLETED]).await;
+
+    assert_eq!(results.len(), 4, "{results:?}");
+    assert!(matches!(&results[0], Ok(StreamChunk::Started)));
+    assert!(matches!(&results[1], Ok(StreamChunk::Progress)));
+    assert!(matches!(&results[2], Ok(StreamChunk::Text(text)) if text == "Hello"));
+    assert!(matches!(&results[3], Ok(StreamChunk::Done { .. })));
+}
+
+const REASONING_ADDED: &str = "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"rs_1\",\"type\":\"reasoning\",\"summary\":[]}}\n\n";
+
+/// A mapped event type whose item is not for the caller (a reasoning item)
+/// is progress too; a function call item of the same type is still a call.
+#[tokio::test]
+async fn a_reasoning_item_is_progress_and_a_call_stays_a_call() {
+    let results = collect(&[CREATED, REASONING_ADDED, CALL_ADDED, OUT_OF_TOKENS]).await;
+
+    assert_eq!(results.len(), 4, "{results:?}");
+    assert!(matches!(&results[1], Ok(StreamChunk::Progress)));
+    assert!(matches!(&results[2], Ok(StreamChunk::ToolUseStart { id, .. }) if id == "call_1"));
+}
+
+#[tokio::test]
+async fn a_stream_without_unmapped_events_has_no_progress_item() {
+    let results = collect(&[CREATED, HELLO, COMPLETED]).await;
+
+    assert!(!results
+        .iter()
+        .any(|result| matches!(result, Ok(StreamChunk::Progress))));
 }
 
 #[tokio::test]
