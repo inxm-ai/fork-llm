@@ -10,8 +10,9 @@ use crate::{
 
 use super::events::{extract_payload, parse_event, ResponsesEvent as Event, StreamEnd, ToolState};
 use super::response_helpers::{
-    stream_response_finish, stream_response_text, stream_response_tool_call, stream_response_usage,
-    tool_call_from_state, tool_call_with_arguments,
+    stream_response_finish, stream_response_started, stream_response_text,
+    stream_response_tool_call, stream_response_usage, tool_call_from_state,
+    tool_call_with_arguments,
 };
 use super::sse::SseEventBuffer;
 
@@ -112,6 +113,7 @@ impl ResponsesStreamResponseParser {
             self.end.reached();
         }
         match event {
+            Event::ResponseStarted => self.results.push(Ok(stream_response_started())),
             Event::OutputTextDelta { delta } => self.handle_output_text(delta),
             Event::FunctionCallAdded {
                 item_id,

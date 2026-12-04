@@ -68,6 +68,39 @@ async fn collect(events: &[&str]) -> Vec<Result<crate::chat::StreamResponse, LLM
 
 const TEXT_DELTA: &str = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hel\"}\n\n";
 
+const CREATED: &str = "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"status\":\"in_progress\"}}\n\n";
+const IN_PROGRESS: &str = "data: {\"type\":\"response.in_progress\",\"response\":{\"id\":\"resp_1\",\"status\":\"in_progress\"}}\n\n";
+const COMPLETED: &str = "data: {\"type\":\"response.completed\",\"response\":{}}\n\n";
+
+fn is_start(response: &crate::chat::StreamResponse) -> bool {
+    response.usage.is_none()
+        && response.choices.len() == 1
+        && response.choices[0].delta.content.is_none()
+        && response.choices[0].delta.tool_calls.is_none()
+        && response.choices[0].finish_reason.is_none()
+}
+
+/// `response.created` says the provider is working before any output: one
+/// response with an empty delta, first. Other events it does not know stay
+/// unseen.
+#[tokio::test]
+async fn a_created_response_gives_one_empty_start_response_first() {
+    let results = collect(&[CREATED, IN_PROGRESS, TEXT_DELTA, COMPLETED]).await;
+
+    assert_eq!(results.len(), 2, "{results:?}");
+    assert!(is_start(results[0].as_ref().unwrap()));
+    let text = results[1].as_ref().unwrap();
+    assert_eq!(text.choices[0].delta.content.as_deref(), Some("Hel"));
+}
+
+#[tokio::test]
+async fn a_stream_without_a_created_event_has_no_start_response() {
+    let results = collect(&[TEXT_DELTA, COMPLETED]).await;
+
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert!(!is_start(results[0].as_ref().unwrap()));
+}
+
 /// A failed response used to be dropped: its partial text then read as a
 /// whole answer.
 #[tokio::test]

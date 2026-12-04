@@ -39,6 +39,11 @@ pub struct StreamDelta {
 /// A streaming chunk that can be either text or a tool call event.
 #[derive(Debug, Clone)]
 pub enum StreamChunk {
+    /// The provider created the response and is working on it; no output
+    /// yet. Sent once, first, by providers that say so (the Responses API's
+    /// `response.created`). It carries nothing to show.
+    Started,
+
     /// Text content delta
     Text(String),
 
@@ -97,7 +102,8 @@ impl StreamResponse {
     /// The OpenAI-shaped response of one tool-stream chunk: text and complete
     /// tool calls as deltas, the stop as a `finish_reason`, the usage as a
     /// choice-less response (the last chunk OpenAI sends with
-    /// `include_usage`); nothing for a tool call's start and input deltas.
+    /// `include_usage`); nothing for the response's start or a tool call's
+    /// start and input deltas.
     pub fn from_chunk(chunk: StreamChunk) -> Option<StreamResponse> {
         let delta =
             |content: Option<String>, tool_calls: Option<Vec<ToolCall>>, finish: Option<String>| {
@@ -124,7 +130,9 @@ impl StreamResponse {
                 choices: vec![],
                 usage: Some(usage),
             }),
-            StreamChunk::ToolUseStart { .. } | StreamChunk::ToolUseInputDelta { .. } => None,
+            StreamChunk::Started
+            | StreamChunk::ToolUseStart { .. }
+            | StreamChunk::ToolUseInputDelta { .. } => None,
         }
     }
 }
