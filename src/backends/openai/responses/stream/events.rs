@@ -4,6 +4,7 @@ use crate::chat::Usage;
 use crate::error::LLMError;
 
 const DONE_EVENT: &str = "[DONE]";
+const RESPONSE_CREATED: &str = "response.created";
 
 #[derive(Clone, Debug)]
 pub(super) struct ToolState {
@@ -27,6 +28,9 @@ impl ResponsesEvent {
 }
 
 pub(super) enum ResponsesEvent {
+    /// The provider accepted the request and created the response
+    /// (`response.created`): it is working, though no output came yet.
+    ResponseStarted,
     OutputTextDelta {
         delta: String,
     },
@@ -114,6 +118,7 @@ pub(super) fn parse_event(payload: &str) -> Result<Option<ResponsesEvent>, LLMEr
     }
     let value: Value = serde_json::from_str(payload)?;
     match event_type(&value) {
+        Some(RESPONSE_CREATED) => Ok(Some(ResponsesEvent::ResponseStarted)),
         Some("response.output_text.delta") => parse_output_text_delta(&value),
         Some("response.output_item.added") => parse_function_call_added(&value),
         Some("response.function_call_arguments.delta") => parse_function_call_delta(&value),

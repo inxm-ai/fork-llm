@@ -178,6 +178,33 @@ async fn a_reset_before_the_outcome_is_an_error() {
     ));
 }
 
+const CREATED: &str = "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"status\":\"in_progress\"}}\n\n";
+const IN_PROGRESS: &str = "data: {\"type\":\"response.in_progress\",\"response\":{\"id\":\"resp_1\",\"status\":\"in_progress\"}}\n\n";
+const HELLO: &str = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello\"}\n\n";
+const COMPLETED: &str = "data: {\"type\":\"response.completed\",\"response\":{}}\n\n";
+
+/// `response.created` says the provider is working before any output: one
+/// start item, first. Other events it does not know stay unseen.
+#[tokio::test]
+async fn a_created_response_gives_one_start_item_first() {
+    let results = collect(&[CREATED, IN_PROGRESS, HELLO, COMPLETED]).await;
+
+    assert_eq!(results.len(), 3, "{results:?}");
+    assert!(matches!(&results[0], Ok(StreamChunk::Started)));
+    assert!(matches!(&results[1], Ok(StreamChunk::Text(text)) if text == "Hello"));
+    assert!(matches!(&results[2], Ok(StreamChunk::Done { .. })));
+}
+
+#[tokio::test]
+async fn a_stream_without_a_created_event_has_no_start_item() {
+    let results = collect(&[HELLO, COMPLETED]).await;
+
+    assert_eq!(results.len(), 2, "{results:?}");
+    assert!(!results
+        .iter()
+        .any(|result| matches!(result, Ok(StreamChunk::Started))));
+}
+
 /// A response whose body is cut by a connection reset after `data`.
 fn create_mock_response_then_reset(data: String) -> reqwest::Response {
     use http_body_util::StreamBody;
