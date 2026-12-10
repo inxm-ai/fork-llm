@@ -8,6 +8,7 @@ use crate::{
     error::LLMError,
 };
 
+use super::drain::drain_for_reuse;
 use super::events::{extract_payload, parse_event, ResponsesEvent as Event, StreamEnd, ToolState};
 use super::response_helpers::{
     stream_response_finish, stream_response_started, stream_response_text,
@@ -26,15 +27,19 @@ pub(crate) fn create_responses_stream_responses(
     let stream = futures::stream::unfold(
         (
             ResponsesStreamResponseParser::new(normalize_response, end),
-            upstream,
+            Some(upstream),
         ),
-        |(mut parser, mut upstream)| async move {
-            if parser.finished {
-                return None;
-            }
+        |(mut parser, upstream)| async move {
+            // None once the terminal event was read.
+            let mut upstream = upstream?;
             let chunk = upstream.next().await?;
             let results = parser.handle_chunk(chunk);
-            Some((results, (parser, upstream)))
+            if parser.finished {
+                // Before the results are yielded: a caller may stop at them.
+                drain_for_reuse(upstream);
+                return Some((results, (parser, None)));
+            }
+            Some((results, (parser, Some(upstream))))
         },
     )
     .flat_map(futures::stream::iter)
