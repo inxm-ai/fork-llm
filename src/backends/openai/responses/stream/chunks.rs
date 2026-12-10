@@ -8,6 +8,7 @@ use crate::chat::StreamChunk;
 use crate::error::LLMError;
 use crate::{FunctionCall, ToolCall};
 
+use super::drain::drain_for_reuse;
 use super::events::{extract_payload, parse_event, ResponsesEvent, StreamEnd, ToolState};
 use super::sse::SseEventBuffer;
 
@@ -18,14 +19,18 @@ pub(crate) fn create_responses_stream_chunks(
     let cut_off = end.clone();
     let upstream = Box::pin(response.bytes_stream());
     let stream = futures::stream::unfold(
-        (ResponsesStreamChunkParser::new(end), upstream),
-        |(mut parser, mut upstream)| async move {
-            if parser.finished {
-                return None;
-            }
+        (ResponsesStreamChunkParser::new(end), Some(upstream)),
+        |(mut parser, upstream)| async move {
+            // None once the terminal event was read.
+            let mut upstream = upstream?;
             let chunk = upstream.next().await?;
             let results = parser.handle_chunk(chunk);
-            Some((results, (parser, upstream)))
+            if parser.finished {
+                // Before the results are yielded: a caller may stop at them.
+                drain_for_reuse(upstream);
+                return Some((results, (parser, None)));
+            }
+            Some((results, (parser, Some(upstream))))
         },
     )
     .flat_map(futures::stream::iter)
